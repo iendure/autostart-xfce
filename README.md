@@ -24,7 +24,7 @@
 
 <p align="center">
   <a href="https://endure.digital" title="autostart-xfce — Declarative XFCE Session Startup">
-    <img src="https://raw.githubusercontent.com/iendure/autostart-xfce/refs/heads/main/autostart-xfce.jpg" alt="autostart-xfce — Declarative XFCE Session Startup" width="100%" />
+    <img src="https://raw.githubusercontent.com/iendure/autostart-xfce/refs/heads/main/og-image.jpg" alt="autostart-xfce — Declarative XFCE Session Startup" width="100%" />
   </a>
 </p>
 
