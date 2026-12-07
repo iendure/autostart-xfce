@@ -1,0 +1,571 @@
+#!/usr/bin/env bash
+#
+# ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+#  autostart-xfce
+#
+#  Declarative, flag-driven XFCE session autostart manager.
+#
+#  ┌───────────────────────────────────────────────────────────────┐
+#  │  ⚠  READ THIS BEFORE ENABLING                                 │
+#  ├───────────────────────────────────────────────────────────────┤
+#  │                                                               │
+#  │  This script REPLACES the default XFCE session autostart.    │
+#  │  Before enabling it, you MUST disable the equivalent apps    │
+#  │  in the XFCE "Session and Startup" panel:                    │
+#  │                                                               │
+#  │    Settings → Session and Startup → Application Autostart    │
+#  │    → Uncheck (or remove) every entry.                        │
+#  │                                                               │
+#  │  If you do not, applications launch twice, panels overlap,   │
+#  │  or the session hangs on login.                              │
+#  │                                                               │
+#  └───────────────────────────────────────────────────────────────┘
+#
+#  Author  : Fernando José Caicedo Albarello (ENDURE / @iendure)
+#  License : MIT
+#  Repo    : https://github.com/iendure/autostart-xfce
+#  Version : 2.0.0
+#  Platform: Linux · XFCE · X11 (bash 4.0+)
+#
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# ─────────────────────────────────────────────────────────────────
+#  EXECUTION MODEL
+# ─────────────────────────────────────────────────────────────────
+#  This script is designed to be SOURCED from ~/.xsession or
+#  ~/.xprofile:
+#
+#      [[ -f ~/.local/bin/autostart-xfce ]] \
+#          && . ~/.local/bin/autostart-xfce
+#
+#  It also works when executed directly (bash autostart-xfce),
+#  but sourcing is recommended because the spawned processes remain
+#  children of the session shell.
+#
+#  It does NOT use `set -e`. Autostart components must fail
+#  independently: a missing binary for one widget must never
+#  prevent the panel from launching.
+# ─────────────────────────────────────────────────────────────────
+
+# Detect execution mode (executed vs sourced)
+if [[ -n "${BASH_SOURCE[0]:-}" ]] && [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    _AUTOSTART_MODE="executed"
+else
+    _AUTOSTART_MODE="sourced"
+fi
+
+# CLI help / version (only honored when executed directly)
+if [[ "$_AUTOSTART_MODE" == "executed" ]]; then
+    case "${1:-}" in
+        -h|--help)
+            sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            exit 0 ;;
+        -V|--version)
+            grep -m1 'Version :' "${BASH_SOURCE[0]}" | sed 's/.*Version : //'
+            exit 0 ;;
+    esac
+fi
+
+# Idempotency guard (prevents double-launch when sourced twice)
+if [[ -n "${_AUTOSTART_LOADED:-}" ]]; then
+    return 0 2>/dev/null || exit 0
+fi
+_AUTOSTART_LOADED=1
+
+# Metadata
+_AUTOSTART_NAME="autostart-xfce"
+_AUTOSTART_VERSION="2.0.0"
+
+# ─────────────────────────────────────────────────────────────────
+#  CONFIGURATION LOADING
+# ─────────────────────────────────────────────────────────────────
+#  Priority (highest → lowest):
+#    1. $AUTOSTART_XFCE_CONFIG (env override)
+#    2. ~/.config/autostart-xfce/config.sh
+#    3. /etc/autostart-xfce/config.sh
+#    4. Built-in defaults (below)
+
+_AUTOSTART_CONFIG_LOADED="built-in defaults"
+for _cfg in \
+    "${AUTOSTART_XFCE_CONFIG:-}" \
+    "$HOME/.config/autostart-xfce/config.sh" \
+    "/etc/autostart-xfce/config.sh"
+do
+    if [[ -n "$_cfg" ]] && [[ -r "$_cfg" ]]; then
+        # shellcheck disable=SC1090
+        source "$_cfg"
+        _AUTOSTART_CONFIG_LOADED="$_cfg"
+        break
+    fi
+done
+unset _cfg
+
+# ─────────────────────────────────────────────────────────────────
+#  DEFAULTS  (only used if not overridden by config file)
+# ─────────────────────────────────────────────────────────────────
+
+# ── Master switch ──
+: "${AUTOLOAD:=true}"                    # Set false to disable EVERYTHING
+
+# ── Runtime ──
+: "${DEBUG_MODE:=false}"                 # Verbose console output
+: "${DRY_RUN:=false}"                    # Print actions, do not execute
+
+# ── Logging ──
+: "${LOG_FILE:=}"                        # e.g. $HOME/.cache/autostart-xfce.log
+: "${LOGIT_BIN:=$HOME/.bin/logit/logit}" # External logit tool (optional)
+
+# ── Input & keyboard ──
+: "${ENABLE_NUMLOCK:=true}"
+: "${ENABLE_XKB_LAYOUT:=true}"
+: "${XKB_LAYOUT:=latam,us}"
+: "${XKB_GROUP_TOGGLE:=grp:shift_caps_toggle}"
+: "${ENABLE_XKB_TERMINATE:=true}"        # Ctrl+Alt+Backspace kills X
+
+# ── Theme ──
+: "${X_UI_THEME:=}"                      # GTK theme name; empty = keep default
+: "${X_UI_THEME_PATH:=}"                 # Path to a theme config file (custom tools)
+: "${X_UI_THEME_APPLIERS:=}"             # Space-separated commands (each called with $X_UI_THEME_PATH)
+: "${ENABLE_GSETTINGS_DARK:=true}"       # Force GTK dark scheme
+
+# ── XFCE core ──
+: "${LOAD_XFWM:=true}"
+: "${LOAD_XFCE4_PANEL:=true}"
+: "${LOAD_XFDESKTOP:=true}"
+: "${LOAD_XFSETTINGSD:=true}"
+: "${LOAD_XFCE4_POWER_MANAGER:=true}"
+: "${LOAD_XFCE4_NOTIFY_D:=true}"
+: "${LOAD_NM_APPLET:=true}"
+: "${LOAD_DBUS_AT_SPI:=true}"
+
+# ── Compositor ──
+: "${ENABLE_PICOM_COMPOSITOR:=false}"    # true = picom, false = xfwm4 native
+: "${PICOM_CONFIG:=$HOME/.config/picom.conf}"
+
+# ── Authentication agents ──
+: "${ENABLE_KDE_POLKIT:=false}"
+: "${ENABLE_GNOME_POLKIT:=true}"
+: "${ENABLE_KDE_PAM_WALLET:=false}"
+: "${ENABLE_GNOME_KEYRING:=false}"
+
+# ── Hotkeys ──
+: "${ENABLE_SXHKD:=true}"
+: "${SXHKD_LAUNCHER:=}"                  # Custom launcher; empty = auto-detect
+
+# ── Display management ──
+: "${ENABLE_AUTORANDR:=false}"
+: "${AUTORANDR_PROFILE:=default}"
+
+# ── Decorations & widgets ──
+: "${LOAD_CONKY:=true}"
+: "${CONKY_CONFIG:=$HOME/.config/conky/default.conkyrc}"
+: "${LOAD_PLANK:=false}"
+: "${LOAD_RADIO:=true}"
+: "${LOAD_FSEARCH:=false}"
+: "${LOAD_OCTOPI_NOTIFIER:=false}"
+
+# ── Terminal ──
+: "${LOAD_TERMINAL:=false}"
+: "${TERMINAL_BIN:=/usr/bin/xfce4-terminal}"
+: "${TERMINAL_WORKDIR:=$HOME}"
+
+# ── Browsers ──
+: "${LOAD_BROWSER_FLOORP:=false}"
+: "${LOAD_BROWSER_FIREFOX:=true}"
+: "${FLOORP_PROFILE:=$HOME/.config/floorp/ego}"
+
+# ── Cloud mounts ──
+: "${CLOUDR_AUTOMOUNT:=false}"
+: "${CLOUDR_BIN:=$HOME/.bin/cloudr/cloudr}"
+: "${CLOUDR_PRIORITY:=10}"
+
+# ── System updates ──
+: "${SYSTEM_UPDATE:=false}"
+: "${SYSTEM_UPDATE_BIN:=$HOME/.bin/AnyArch.AIOInstaller/aioinstaller}"
+
+# ── Alpher theme integration (author's custom tooling) ──
+: "${ENABLE_ALPHER_THEME:=false}"
+: "${ALPHER_THEME_CONFIG:=}"
+: "${ALPHER_FIREFOX_PROFILES:=}"         # Space-separated Firefox profile dirs
+
+# ─────────────────────────────────────────────────────────────────
+#  COLOR & LOGGING HELPERS
+# ─────────────────────────────────────────────────────────────────
+
+_has_color() { [[ -t 1 ]] && [[ "${TERM:-}" != "dumb" ]]; }
+
+if _has_color; then
+    C_RESET=$'\e[0m'; C_BOLD=$'\e[1m'
+    C_RED=$'\e[31m'; C_GREEN=$'\e[32m'
+    C_YELLOW=$'\e[33m'; C_BLUE=$'\e[34m'
+else
+    C_RESET=""; C_BOLD=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""
+fi
+
+_has()     { command -v "$1" >/dev/null 2>&1; }
+_is_exec() { [[ -f "$1" ]] && [[ -x "$1" ]]; }
+_running() { pgrep -x "$1" >/dev/null 2>&1; }
+
+_log() {
+    local level="$1"; shift
+    local msg="[$level] $*"
+
+    # File logging (always, when configured)
+    if [[ -n "$LOG_FILE" ]]; then
+        printf '%s [%s] %s\n' \
+            "$(date +'%Y-%m-%d %H:%M:%S')" "$level" "$*" \
+            >> "$LOG_FILE" 2>/dev/null
+    fi
+
+    # Console logging (debug: everything; otherwise: only WARN/ERROR)
+    local _print=false
+    [[ "$DEBUG_MODE" == "true" ]] && _print=true
+    [[ "$level" == "WARN" || "$level" == "ERROR" ]] && _print=true
+
+    if $_print && _has_color; then
+        case "$level" in
+            INFO)  printf '%b\n' "${C_BLUE}${C_BOLD}▶${C_RESET} $*" ;;
+            WARN)  printf '%b\n' "${C_YELLOW}${C_BOLD}⚠${C_RESET} $*" ;;
+            ERROR) printf '%b\n' "${C_RED}${C_BOLD}✖${C_RESET} $*" >&2 ;;
+            DEBUG) printf '%b\n' "${C_GREEN}●${C_RESET} $*" ;;
+        esac
+    elif $_print; then
+        printf '%s\n' "$msg"
+    fi
+
+    # External logit pipe (optional, debug only)
+    if [[ "$DEBUG_MODE" == "true" ]] && [[ -x "$LOGIT_BIN" ]]; then
+        "$LOGIT_BIN" "$msg" &
+    fi
+}
+
+log_info()  { _log "INFO"  "$*"; }
+log_warn()  { _log "WARN"  "$*"; }
+log_error() { _log "ERROR" "$*"; }
+log_debug() { _log "DEBUG" "$*"; return 0; }
+
+# ─────────────────────────────────────────────────────────────────
+#  LAUNCH HELPERS
+# ─────────────────────────────────────────────────────────────────
+
+# _launch <flag_value> <delay_seconds> <command> [args...]
+_launch() {
+    local flag_val="$1"; shift
+    local delay="$1"; shift
+
+    [[ "$flag_val" != "true" ]] && return 0
+    [[ "$AUTOLOAD"  != "true" ]] && return 0
+
+    if [[ "$DRY_RUN" == "true" ]]; then
+        log_info "[DRY-RUN] would launch: $* (after ${delay}s)"
+        return 0
+    fi
+
+    if [[ "$delay" != "0" ]]; then
+        ( sleep "$delay"; "$@" ) &
+    else
+        "$@" &
+    fi
+}
+
+# _launch_if <flag_value> <delay> <binary> [args...]
+_launch_if() {
+    local flag_val="$1"; shift
+    local delay="$1"; shift
+    local bin="$1"; shift
+
+    [[ "$flag_val" != "true" ]] && return 0
+    _has "$bin" || return 0
+    _launch "true" "$delay" "$bin" "$@"
+}
+
+# ─────────────────────────────────────────────────────────────────
+#  PRECONDITIONS & SAFETY CHECKS
+# ─────────────────────────────────────────────────────────────────
+
+_autostart_die() {
+    local code="${1:-1}"
+    if [[ "$_AUTOSTART_MODE" == "executed" ]]; then
+        exit "$code"
+    else
+        return "$code"
+    fi
+}
+
+_check_master_switch() {
+    if [[ "$AUTOLOAD" != "true" ]]; then
+        log_warn "AUTOLOAD=false — script is inert, nothing will be launched."
+        return 1
+    fi
+    return 0
+}
+
+_check_x_session() {
+    if [[ -z "${DISPLAY:-}" ]]; then
+        log_error "DISPLAY is not set. This script must run inside an X session."
+        return 1
+    fi
+    return 0
+}
+
+_check_xfce_session() {
+    case "${DESKTOP_SESSION:-}" in
+        xfce|xfce4) return 0 ;;
+        *)
+            log_warn "DESKTOP_SESSION='${DESKTOP_SESSION:-unset}' (not XFCE). XFCE components will be skipped."
+            return 1
+            ;;
+    esac
+}
+
+_check_xdg_autostart() {
+    local dir="$HOME/.config/autostart"
+    [[ -d "$dir" ]] || return 0
+
+    local enabled=()
+    while IFS= read -r -d '' f; do
+        if grep -qE '^X-GNOME-Autostart-enabled=true' "$f" 2>/dev/null; then
+            enabled+=("$(basename "$f" .desktop)")
+        fi
+    done < <(find "$dir" -maxdepth 1 -name '*.desktop' -print0 2>/dev/null)
+
+    if [[ ${#enabled[@]} -gt 0 ]]; then
+        log_warn "XDG autostart entries enabled in $dir:"
+        for e in "${enabled[@]}"; do
+            log_warn "  → $e"
+        done
+        log_warn "These may launch TWICE with autostart-xfce."
+        log_warn "Disable them in: Settings → Session and Startup → Application Autostart"
+    fi
+}
+
+# ─────────────────────────────────────────────────────────────────
+#  MAIN
+# ─────────────────────────────────────────────────────────────────
+
+_check_master_switch || _autostart_die 0
+_check_x_session    || _autostart_die 0
+
+log_info "$_AUTOSTART_NAME v$_AUTOSTART_VERSION"
+log_info "mode=$_AUTOSTART_MODE config=$_AUTOSTART_CONFIG_LOADED"
+log_info "session: user=$USER host=${HOSTNAME:-?} desktop=${DESKTOP_SESSION:-?}"
+[[ "$DRY_RUN" == "true" ]] && log_warn "DRY-RUN active — no real commands"
+
+_check_xdg_autostart
+
+# ── 1. Session basics ────────────────────────────────────────────
+_launch_if "$ENABLE_NUMLOCK" 0 /usr/bin/numlockx
+
+if [[ "$ENABLE_XKB_LAYOUT" == "true" ]] && _has setxkbmap; then
+    _launch "true" 0 setxkbmap -layout "$XKB_LAYOUT" -option "" -option "$XKB_GROUP_TOGGLE"
+fi
+
+if [[ "$ENABLE_XKB_TERMINATE" == "true" ]] && _has setxkbmap; then
+    _launch "true" 0 setxkbmap -option "terminate:ctrl_alt_bksp"
+fi
+
+# ── 2. Network ───────────────────────────────────────────────────
+_launch_if "$LOAD_NM_APPLET" 0 /usr/bin/nm-applet
+
+# ── 3. XFCE core (only in XFCE sessions) ─────────────────────────
+if _check_xfce_session; then
+
+    # Force dark color scheme for GTK apps
+    if [[ "$ENABLE_GSETTINGS_DARK" == "true" ]] && _has gsettings; then
+        _launch "true" 0 gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
+    fi
+
+    # Apply GTK theme via xfconf-query
+    if [[ -n "$X_UI_THEME" ]] && _has xfconf-query; then
+        _launch "true" 0 xfconf-query -c xsettings -p /Net/ThemeName -s "$X_UI_THEME"
+    fi
+
+    # Apply theme via user-provided appliers (each receives $X_UI_THEME_PATH)
+    if [[ -n "$X_UI_THEME_APPLIERS" ]] && [[ -n "$X_UI_THEME_PATH" ]]; then
+        for _applier in $X_UI_THEME_APPLIERS; do
+            _has "$_applier" \
+                && _launch "true" 0 "$_applier" "$X_UI_THEME_PATH"
+        done
+        unset _applier
+    fi
+
+    # Alpher theme integration (author's toolchain; opt-in)
+    if [[ "$ENABLE_ALPHER_THEME" == "true" ]] && [[ -n "$ALPHER_THEME_CONFIG" ]]; then
+        for _a in alpher-sites-theme alpher-rofi alpher-sublime alpher-obsidian; do
+            _has "$_a" && _launch "true" 0 "$_a" "$ALPHER_THEME_CONFIG"
+        done
+        if _has alpher-firefox && [[ -n "$ALPHER_FIREFOX_PROFILES" ]]; then
+            for _prof in $ALPHER_FIREFOX_PROFILES; do
+                _launch "true" 0 alpher-firefox "$ALPHER_THEME_CONFIG" "$_prof"
+            done
+            unset _prof
+        fi
+        unset _a
+    fi
+
+    # Window manager (before panel)
+    _launch_if "$LOAD_XFWM" 0 /usr/bin/xfwm4
+
+    # Accessibility D-Bus (before panel)
+    if [[ "$LOAD_DBUS_AT_SPI" == "true" ]] && _is_exec /usr/lib/at-spi-bus-launcher; then
+        _launch "true" 0 /usr/lib/at-spi-bus-launcher --launch-immediately
+    fi
+
+    # Panel
+    _launch_if "$LOAD_XFCE4_PANEL" 0 /usr/bin/xfce4-panel
+
+    # Desktop manager (immediate, with -D = do not wait)
+    if [[ "$LOAD_XFDESKTOP" == "true" ]] && _has xfdesktop; then
+        if [[ "$DRY_RUN" == "true" ]]; then
+            log_info "[DRY-RUN] would launch xfdesktop -D after 0.2s"
+        else
+            ( sleep 0.2; xfdesktop -D ) &
+        fi
+    fi
+
+    # Notification daemon (systemd user unit first, then direct)
+    if [[ "$LOAD_XFCE4_NOTIFY_D" == "true" ]]; then
+        if [[ "$DRY_RUN" == "true" ]]; then
+            log_info "[DRY-RUN] would start xfce4-notifyd"
+        elif _has systemctl; then
+            ( systemctl --user start xfce4-notifyd.service 2>/dev/null \
+                || /usr/lib/xfce4/notifyd/xfce4-notifyd ) &
+        else
+            _launch "true" 1 /usr/lib/xfce4/notifyd/xfce4-notifyd
+        fi
+    fi
+
+    # Power manager
+    _launch_if "$LOAD_XFCE4_POWER_MANAGER" 0 /usr/bin/xfce4-power-manager
+
+    # Settings daemon
+    _launch_if "$LOAD_XFSETTINGSD" 0 /usr/bin/xfsettingsd
+
+    # ── 4. Compositor (picom vs xfwm4 native) ──
+    if [[ "$ENABLE_PICOM_COMPOSITOR" == "true" ]] && _has picom; then
+        if _has xfconf-query; then
+            _launch "true" 0 xfconf-query -c xfwm4 -p /general/use_compositing \
+                --create -t bool -s false
+        fi
+        if ! _running picom; then
+            _picom_out="/dev/null"
+            [[ "$DEBUG_MODE" == "true" ]] && _picom_out="$HOME/.cache/picom.log"
+            _launch "true" 0 picom --config "$PICOM_CONFIG"
+            unset _picom_out
+        else
+            log_debug "picom already running"
+        fi
+    else
+        log_debug "picom disabled — using xfwm4 native compositor"
+    fi
+
+    # ── 5. Authentication agents ──
+    if [[ "$ENABLE_KDE_POLKIT" == "true" ]] \
+        && _is_exec /usr/lib/polkit-kde-authentication-agent-1; then
+        _launch "true" 0 /usr/lib/polkit-kde-authentication-agent-1
+    fi
+    if [[ "$ENABLE_GNOME_POLKIT" == "true" ]] \
+        && _is_exec /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1; then
+        _launch "true" 0 /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+    fi
+
+    # ── 6. Keyrings ──
+    if [[ "$ENABLE_KDE_PAM_WALLET" == "true" ]] && _is_exec /usr/lib/pam_kwallet_init; then
+        _launch "true" 0 /usr/lib/pam_kwallet_init
+    fi
+    if [[ "$ENABLE_GNOME_KEYRING" == "true" ]] && _has gnome-keyring-daemon; then
+        if [[ "$DRY_RUN" == "true" ]]; then
+            log_info "[DRY-RUN] would start gnome-keyring-daemon"
+        else
+            eval "$(gnome-keyring-daemon --start --daemonize --components=secrets)" &
+        fi
+    fi
+
+fi  # end XFCE-specific
+
+# ── 7. Display management ──
+if [[ "$ENABLE_AUTORANDR" == "true" ]] && _has autorandr; then
+    if ! _running autorandr; then
+        if [[ "$DRY_RUN" == "true" ]]; then
+            log_info "[DRY-RUN] would load autorandr profile '$AUTORANDR_PROFILE'"
+        elif _out=$(autorandr --load "$AUTORANDR_PROFILE" 2>&1); then
+            _has notify-send \
+                && notify-send 'autorandr' "🖥️ Profile '$AUTORANDR_PROFILE' applied." &
+        else
+            log_warn "autorandr failed: $_out"
+            _has notify-send && notify-send 'autorandr' "❌ Failed: $_out" &
+        fi
+        unset _out
+    fi
+fi
+
+# ── 8. Hotkeys (sxhkd) ──
+if [[ "$ENABLE_SXHKD" == "true" ]]; then
+    if [[ -n "$SXHKD_LAUNCHER" ]] && _is_exec "$SXHKD_LAUNCHER"; then
+        _launch "true" 0 "$SXHKD_LAUNCHER"
+    elif _is_exec "$HOME/.bin/sx/sx.start"; then
+        _launch "true" 0 "$HOME/.bin/sx/sx.start"
+    elif _has sxhkd; then
+        _launch "true" 0 sxhkd
+    fi
+fi
+
+# ── 9. Brief settle (panels + desktop need a moment) ──
+[[ "$DRY_RUN" != "true" ]] && sleep 0.4
+
+# ── 10. Terminal ──
+if [[ "$LOAD_TERMINAL" == "true" ]] && _is_exec "$TERMINAL_BIN"; then
+    if [[ "$DRY_RUN" == "true" ]]; then
+        log_info "[DRY-RUN] would launch drop-down terminal"
+    else
+        ( sleep 1; "$TERMINAL_BIN" \
+            --working-directory="$TERMINAL_WORKDIR" \
+            --minimize --drop-down --show-borders --hide-toolbar \
+            --show-scrollbar --dynamic-title-mode='replace' ) &
+    fi
+fi
+
+# ── 11. Decorations & widgets ──
+if [[ "$LOAD_CONKY" == "true" ]] && _has conky && [[ -f "$CONKY_CONFIG" ]]; then
+    _launch "true" 1 conky --daemonize --pause=1 --config "$CONKY_CONFIG"
+fi
+
+_launch_if "$LOAD_PLANK" 2 /usr/bin/plank
+_launch_if "$LOAD_FSEARCH" 2 /usr/bin/fsearch
+_launch_if "$LOAD_OCTOPI_NOTIFIER" 12 /usr/bin/octopi-notifier
+
+if [[ "$LOAD_RADIO" == "true" ]] && _has goodvibes; then
+    _launch "true" 2 goodvibes --status-icon
+fi
+
+# ── 12. Cloud mounts ──
+if [[ "$CLOUDR_AUTOMOUNT" == "true" ]] && _is_exec "$CLOUDR_BIN"; then
+    _launch "true" 3 "$CLOUDR_BIN" -p "$CLOUDR_PRIORITY" --mount-all
+fi
+
+# ── 13. Browsers ──
+if [[ "$LOAD_BROWSER_FLOORP" == "true" ]] && _has floorp; then
+    _launch "true" 0 floorp --profile "$FLOORP_PROFILE"
+fi
+
+if [[ "$LOAD_BROWSER_FIREFOX" == "true" ]]; then
+    if _has exo-open; then
+        _launch "true" 0 exo-open --launch WebBrowser
+    elif _has firefox; then
+        _launch "true" 0 firefox
+    fi
+fi
+
+# ── 14. System updates ──
+if [[ "$SYSTEM_UPDATE" == "true" ]] && _is_exec "$SYSTEM_UPDATE_BIN" \
+    && _has xfce4-terminal; then
+    _launch "true" 0 xfce4-terminal --title="System Update" --hold \
+        -e "$SYSTEM_UPDATE_BIN --update"
+fi
+
+# ── Done ──
+log_info "$_AUTOSTART_NAME: all enabled components launched"
+
+# ─────────────────────────────────────────────────────────────────
+# NEVEEVERENDING
+# ─────────────────────────────────────────────────────────────────
